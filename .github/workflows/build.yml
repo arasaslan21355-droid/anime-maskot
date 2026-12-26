@@ -1,0 +1,614 @@
+name: APK olustur
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.7' }
+      - name: Dosyalari yaz
+        run: |
+          mkdir -p app/src/main/java/com/maskot app/src/main/res/xml
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+            namespace 'com.maskot'
+            compileSdk 34
+            defaultConfig { applicationId 'com.maskot'; minSdk 26; targetSdk 33; versionCode 1; versionName '1.0' }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <queries><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.HOME"/></intent></queries>
+            <application android:label="Maskot" android:theme="@android:style/Theme.DeviceDefault">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+              <activity android:name=".ChatActivity" android:theme="@android:style/Theme.DeviceDefault.Dialog" android:taskAffinity="" android:excludeFromRecents="true" android:windowSoftInputMode="adjustResize"/>
+              <service android:name=".MascotService"/>
+              <service android:name=".NotifyService" android:label="Maskot bildirim" android:exported="false" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+                <intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter>
+              </service>
+              <service android:name=".KeyboardService" android:label="Maskot klavye" android:exported="false" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                <intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter>
+                <meta-data android:name="android.accessibilityservice" android:resource="@xml/keyboard"/>
+              </service>
+            </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/com/maskot/MainActivity.java <<'EOF'
+          package com.maskot;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.view.Gravity;
+          import android.widget.*;
+
+          public class MainActivity extends Activity {
+            protected void onCreate(Bundle b) {
+              super.onCreate(b);
+              LinearLayout l = new LinearLayout(this);
+              l.setOrientation(LinearLayout.VERTICAL);
+              l.setGravity(Gravity.CENTER);
+              Switch power = new Switch(this); power.setText("Maskot açık  ");
+              power.setChecked(MascotService.me != null);
+              Button pick = new Button(this); pick.setText("Karakter seç");
+              pick.setOnClickListener(v -> startActivityForResult(
+                  new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), 1));
+              EditText key = new EditText(this); key.setHint("Gemini API anahtarı (18+, isteğe bağlı)");
+              key.setSingleLine();
+              key.setText(getSharedPreferences("m", 0).getString("key", ""));
+              Button save = new Button(this); save.setText("Anahtarı kaydet");
+              save.setOnClickListener(v -> getSharedPreferences("m", 0).edit()
+                  .putString("key", key.getText().toString().trim()).apply());
+              l.addView(pick); l.addView(key); l.addView(save);
+              power.setOnCheckedChangeListener((v, on) -> {
+                if (!on) {
+                  stopService(new Intent(this, MascotService.class));
+                } else if (!Settings.canDrawOverlays(this)) {
+                  power.setChecked(false);
+                  startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                      Uri.parse("package:" + getPackageName())));
+                } else {
+                  startForegroundService(new Intent(this, MascotService.class));
+                }
+              });
+              TextView label = new TextView(this); label.setText("Boyut");
+              label.setGravity(Gravity.CENTER);
+              SeekBar size = new SeekBar(this);
+              size.setMax(150);
+              size.setProgress(getSharedPreferences("m", 0).getInt("size", 100) - 50);
+              size.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                public void onProgressChanged(SeekBar bar, int value, boolean user) {
+                  getSharedPreferences("m", 0).edit().putInt("size", value + 50).apply();
+                  if (MascotService.me != null) MascotService.me.resize();
+                }
+                public void onStartTrackingTouch(SeekBar bar) {}
+                public void onStopTrackingTouch(SeekBar bar) {}
+              });
+              l.addView(power);
+              l.addView(label); l.addView(size, new LinearLayout.LayoutParams(-1, -2));
+              Button n = new Button(this); n.setText("Bildirim iznini aç");
+              n.setOnClickListener(v -> startActivity(new Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")));
+              Button k = new Button(this); k.setText("Erişilebilirlik iznini aç (simge + klavye)");
+              k.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+              l.addView(n); l.addView(k);
+              setContentView(l);
+            }
+
+            protected void onActivityResult(int req, int res, Intent data) {
+              if (res != RESULT_OK || data == null) return;
+              try (java.io.InputStream in = getContentResolver().openInputStream(data.getData());
+                   java.io.OutputStream out = openFileOutput("girl.img", 0)) {
+                byte[] buf = new byte[8192];
+                for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+                Toast.makeText(this, "Seçildi, maskotu kapatıp aç", Toast.LENGTH_SHORT).show();
+              } catch (Exception e) {
+                Toast.makeText(this, "Resim açılamadı", Toast.LENGTH_SHORT).show();
+              }
+            }
+          }
+          EOF
+          cat > app/src/main/java/com/maskot/MascotService.java <<'EOF'
+          package com.maskot;
+          import android.animation.ValueAnimator;
+          import android.app.*;
+          import android.content.Intent;
+          import android.graphics.*;
+          import android.os.*;
+          import android.util.DisplayMetrics;
+          import android.view.*;
+          import java.util.Random;
+
+          public class MascotService extends Service {
+            // Ekran görüntüsündeki (1080x2436) oturma noktaları
+            static final int[][] SPOTS = {{290,236},{665,778},{913,778},{190,1082},{392,1082},
+                {665,1048},{913,1048},{665,1318},{540,1628},{170,2180},{910,2180}};
+            static final String[] LINES = {"Hehe!", "Merhaba~", "Gıdıklanıyorum!", "Ne yapıyorsun?", "Buradayım!"};
+            final Handler handler = new Handler(Looper.getMainLooper());
+            final Random random = new Random();
+            WindowManager wm;
+            WindowManager.LayoutParams p;
+            Girl girl;
+            ValueAnimator jump;
+            int w, h;
+
+            public IBinder onBind(Intent i) { return null; }
+
+            DisplayMetrics screen() {
+              DisplayMetrics m = new DisplayMetrics();
+              wm.getDefaultDisplay().getRealMetrics(m);
+              return m;
+            }
+
+            static MascotService me;
+            Bitmap picture;
+            boolean keyboard, home = true;
+            long lastHop;
+            // erişilebilirlik servisinin bulduğu yerler (piksel)
+            java.util.List<int[]> spots = new java.util.ArrayList<>(), lines = new java.util.ArrayList<>();
+
+            void setHome(boolean now) {
+              if (now == home) return;
+              home = now;
+              if (!home && !keyboard) {
+                if (jump != null) jump.cancel();
+                girl.walking = girl.sleeping = girl.jumping = false;
+                DisplayMetrics m = screen();
+                jumpTo(m.widthPixels - w, m.heightPixels / 2);
+              }
+            }
+
+            // ana ekran sayfası kayınca karşı tarafa atla
+            void hop() {
+              if (keyboard || !home || girl.dragging || SystemClock.uptimeMillis() - lastHop < 900) return;
+              lastHop = SystemClock.uptimeMillis();
+              if (jump != null) jump.cancel();
+              girl.walking = girl.sleeping = girl.jumping = false;
+              int width = screen().widthPixels;
+              jumpTo(p.x + w / 2 < width / 2 ? width - w - 20 : 20, p.y);
+            }
+            // ince çizgiler: {y, sol x, sağ x}
+            static final int[][] PATHS = {{236,90,490},{1628,90,990},{2135,60,1020}};
+            final Runnable hush = () -> { girl.say = null; girl.invalidate(); };
+
+            void keyboard(boolean open) {
+              if (open == keyboard) return;
+              keyboard = open;
+              if (!open) return;
+              if (jump != null) jump.cancel();
+              girl.sleeping = girl.walking = girl.jumping = false;
+              jumpTo(screen().widthPixels - w, h / 3);
+            }
+
+            void walk(int y, int from, int to) {
+              jumpTo(from, y);
+              handler.postDelayed(() -> {
+                if (keyboard || girl.dragging || girl.sleeping || Math.abs(p.y - y) > 5) return;
+                girl.walking = true;
+                jump = ValueAnimator.ofInt(p.x, to);
+                jump.setDuration(3500);
+                jump.setInterpolator(new android.view.animation.LinearInterpolator());
+                jump.addUpdateListener(a -> {
+                  p.x = (int) a.getAnimatedValue();
+                  wm.updateViewLayout(girl, p);
+                  if (a.getAnimatedFraction() >= 1) girl.walking = false;
+                });
+                jump.start();
+              }, 1800);
+            }
+
+            public int onStartCommand(Intent i, int flags, int id) {
+              BitmapFactory.Options o = new BitmapFactory.Options();
+              String path = getFileStreamPath("girl.img").getPath();
+              o.inJustDecodeBounds = true;
+              BitmapFactory.decodeFile(path, o);
+              o.inSampleSize = Math.max(1, Math.max(o.outWidth, o.outHeight) / 600);
+              o.inJustDecodeBounds = false;
+              picture = BitmapFactory.decodeFile(path, o);
+              girl.invalidate();
+              return START_NOT_STICKY;
+            }
+
+            void resize() {
+              DisplayMetrics m = screen();
+              float k = Math.min(m.widthPixels, m.heightPixels) / 1080f
+                  * getSharedPreferences("m", 0).getInt("size", 100) / 100f;
+              w = (int) (180 * k); h = (int) (230 * k);
+              p.width = w; p.height = h;
+              wm.updateViewLayout(girl, p);
+            }
+
+            void speak(String text) {
+              girl.sleeping = false;
+              girl.say = text;
+              girl.invalidate();
+              handler.removeCallbacks(hush);
+              handler.postDelayed(hush, 3500);
+            }
+
+            public void onCreate() {
+              super.onCreate();
+              me = this;
+              NotificationManager nm = getSystemService(NotificationManager.class);
+              nm.createNotificationChannel(new NotificationChannel("m", "Maskot", NotificationManager.IMPORTANCE_LOW));
+              startForeground(1, new Notification.Builder(this, "m")
+                  .setSmallIcon(android.R.drawable.star_on).setContentTitle("Maskot dolaşıyor").build());
+              wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+              DisplayMetrics m = screen();
+              float s = Math.min(m.widthPixels, m.heightPixels) / 1080f;
+              w = (int) (180 * s); h = (int) (230 * s);
+              p = new WindowManager.LayoutParams(w, h,
+                  WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                  WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                      | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                      | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                  PixelFormat.TRANSLUCENT);
+              p.gravity = Gravity.TOP | Gravity.LEFT;
+              if (Build.VERSION.SDK_INT >= 28)
+                p.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+              p.windowAnimations = 0;
+              p.x = m.widthPixels / 2; p.y = m.heightPixels / 3;
+              girl = new Girl();
+              wm.addView(girl, p);
+              resize();
+              handler.postDelayed(tick, 1000);
+            }
+
+            final Runnable tick = new Runnable() {
+              public void run() {
+                DisplayMetrics m = screen();
+                long wait = 5000;
+                girl.sleeping = girl.walking = false;
+                int mood = random.nextInt(8);
+                if (keyboard) {
+                  wait = 1000;
+                } else if (!home) {
+                  jumpTo(m.widthPixels - w, m.heightPixels / 2);
+                } else if (m.widthPixels > m.heightPixels) {
+                  jumpTo(m.widthPixels - w, m.heightPixels - h);
+                } else if (mood == 0) {
+                  girl.sleeping = true;
+                  wait = 15000;
+                } else if (mood <= 2 && !lines.isEmpty()) {
+                  int[] line = lines.get(random.nextInt(lines.size()));
+                  walk(line[0] - h, line[1], line[2] - w);
+                  wait = 8000;
+                } else if (mood <= 2 && spots.isEmpty()) {
+                  int[] path = PATHS[random.nextInt(PATHS.length)];
+                  int left = path[1] * m.widthPixels / 1080, right = path[2] * m.widthPixels / 1080 - w;
+                  walk(path[0] * m.heightPixels / 2436 - h, left, right);
+                  wait = 8000;
+                } else {
+                  if (mood == 3) speak("Uykum geldi...");
+                  int x, y;
+                  if (spots.isEmpty()) {
+                    int[] spot = SPOTS[random.nextInt(SPOTS.length)];
+                    x = spot[0] * m.widthPixels / 1080; y = spot[1] * m.heightPixels / 2436;
+                  } else {
+                    int[] spot = spots.get(random.nextInt(spots.size()));
+                    x = spot[0]; y = spot[1];
+                  }
+                  jumpTo(x - w / 2, y - h * 82 / 100);
+                }
+                handler.postDelayed(this, wait);
+              }
+            };
+
+            void jumpTo(int x, int y) {
+              if (girl.dragging || (p.x == x && p.y == y)) return;
+              final int fromX = p.x, fromY = p.y;
+              jump = ValueAnimator.ofFloat(0, 1);
+              // uzaklığa göre süre, yumuşak hızlanıp yavaşlama
+              jump.setDuration(700 + (long) Math.min(900, Math.hypot(x - fromX, y - fromY) / 2));
+              jump.setInterpolator(new android.view.animation.AccelerateDecelerateInterpolator());
+              jump.addUpdateListener(a -> {
+                float t = (float) a.getAnimatedValue();
+                p.x = (int) (fromX + (x - fromX) * t);
+                p.y = (int) (fromY + (y - fromY) * t - h * 4 * t * (1 - t));
+                girl.jumping = t < 1;
+                girl.invalidate();
+                wm.updateViewLayout(girl, p);
+              });
+              jump.start();
+            }
+
+            public void onDestroy() {
+              me = null;
+              handler.removeCallbacksAndMessages(null);
+              if (jump != null) jump.cancel();
+              wm.removeView(girl);
+              super.onDestroy();
+            }
+
+            class Girl extends View {
+              final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+              boolean dragging, jumping, walking, sleeping;
+              String say;
+              float downX, downY;
+              int startX, startY;
+
+              Girl() { super(MascotService.this); }
+
+              void oval(Canvas c, int color, float l, float t, float r, float b) {
+                paint.setColor(color);
+                c.drawOval(l, t, r, b, paint);
+              }
+
+              protected void onDraw(Canvas c) {
+                c.scale(getWidth() / 180f, getHeight() / 230f);
+                // sürekli nefes alma ve hafif sallanma; her karede yeniden çizilir
+                double time = SystemClock.uptimeMillis() / 1000.0;
+                float breath = (float) Math.sin(time * 3) * 0.025f;
+                float tilt = (float) Math.sin(time * (jumping || walking ? 9 : 1.6)) * (jumping || walking ? 7 : 3);
+                if (sleeping) tilt = 14 + breath * 60;
+                c.save();
+                c.rotate(tilt, 90, 225);
+                c.scale(1 - breath, (1 + breath) * 0.97f, 90, 230);
+                postInvalidateOnAnimation();
+                if (picture != null) {
+                  float k = Math.min(180f / picture.getWidth(), 184f / picture.getHeight());
+                  float pw = picture.getWidth() * k, ph = picture.getHeight() * k;
+                  c.drawBitmap(picture, null, new RectF(90 - pw / 2, 230 - ph, 90 + pw / 2, 230), paint);
+                  c.restore();
+                  bubble(c);
+                  return;
+                }
+                int hair = 0xFFFF7EB6, skin = 0xFFFFE0CC, dress = 0xFF4A6CF7, eye = 0xFF3A2A5A;
+                oval(c, hair, 32, 45, 148, 165);
+                // bacaklar: otururken sallanır, zıplarken toplanır
+                float leg = jumping ? 192 : 218;
+                oval(c, skin, 66, 165, 84, leg);
+                oval(c, skin, 96, 165, 114, leg);
+                oval(c, dress, 52, 130, 128, 190);
+                oval(c, skin, 45, 60, 135, 145);
+                oval(c, hair, 40, 48, 140, 92);
+                if (say != null || jumping || sleeping) {
+                  oval(c, eye, 66, 100, 80, 110);
+                  oval(c, eye, 100, 100, 114, 110);
+                } else {
+                  oval(c, eye, 66, 95, 80, 118);
+                  oval(c, eye, 100, 95, 114, 118);
+                }
+                oval(c, 0x66FF4D6D, 52, 115, 70, 126);
+                oval(c, 0x66FF4D6D, 110, 115, 128, 126);
+                oval(c, 0xFFD6456A, 84, 122, 96, 132);
+                c.restore();
+                bubble(c);
+              }
+
+              void bubble(Canvas c) {
+                String text = say != null ? say : sleeping ? "Zzz..." : null;
+                if (text == null) return;
+                paint.setColor(Color.WHITE);
+                c.drawRoundRect(2, 4, 178, 42, 18, 18, paint);
+                paint.setColor(0xFF3A2A5A);
+                paint.setTextSize(19);
+                paint.setTextSize(Math.min(19, 19 * 164 / paint.measureText(text)));
+                paint.setTextAlign(Paint.Align.CENTER);
+                c.drawText(text, 90, 30, paint);
+              }
+
+              public boolean onTouchEvent(MotionEvent e) {
+                switch (e.getAction()) {
+                  case MotionEvent.ACTION_DOWN:
+                    if (jump != null) jump.cancel();
+                    jumping = walking = sleeping = false; dragging = true;
+                    downX = e.getRawX(); downY = e.getRawY();
+                    startX = p.x; startY = p.y;
+                    break;
+                  case MotionEvent.ACTION_MOVE:
+                    p.x = startX + (int) (e.getRawX() - downX);
+                    p.y = startY + (int) (e.getRawY() - downY);
+                    wm.updateViewLayout(this, p);
+                    break;
+                  case MotionEvent.ACTION_UP:
+                  case MotionEvent.ACTION_CANCEL:
+                    dragging = false;
+                    if (Math.hypot(e.getRawX() - downX, e.getRawY() - downY) < 20) {
+                      startActivity(new Intent(MascotService.this, ChatActivity.class)
+                          .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    }
+                    invalidate();
+                    break;
+                }
+                return true;
+              }
+            }
+          }
+          EOF
+          cat > app/src/main/java/com/maskot/ChatActivity.java <<'EOF'
+          package com.maskot;
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.widget.*;
+          import java.io.*;
+          import java.net.*;
+          import java.util.Scanner;
+          import org.json.*;
+
+          public class ChatActivity extends Activity {
+            static final JSONArray history = new JSONArray();
+            TextView log;
+
+            protected void onCreate(Bundle b) {
+              super.onCreate(b);
+              setTitle("Sohbet");
+              LinearLayout l = new LinearLayout(this);
+              l.setOrientation(LinearLayout.VERTICAL);
+              l.setPadding(32, 16, 32, 16);
+              log = new TextView(this); log.setTextSize(16); log.setText("Selam! Ne var ne yok?\n");
+              ScrollView sv = new ScrollView(this); sv.addView(log);
+              EditText input = new EditText(this); input.setHint("Bir şey yaz");
+              Button send = new Button(this); send.setText("Gönder");
+              send.setOnClickListener(v -> {
+                String t = input.getText().toString().trim();
+                if (t.isEmpty()) return;
+                input.setText("");
+                log.append("\nSen: " + t + "\n");
+                String key = getSharedPreferences("m", 0).getString("key", "");
+                new Thread(() -> {
+                  String r = key.isEmpty() ? "Seni duydum! (Gerçek sohbet için API anahtarı gerekli.)" : ask(key, t);
+                  runOnUiThread(() -> {
+                    log.append("O: " + r + "\n");
+                    sv.post(() -> sv.fullScroll(ScrollView.FOCUS_DOWN));
+                    if (MascotService.me != null) MascotService.me.speak("Cevapladım!");
+                  });
+                }).start();
+              });
+              l.addView(sv, new LinearLayout.LayoutParams(-1, 500));
+              l.addView(input); l.addView(send);
+              setContentView(l);
+            }
+
+            static JSONObject part(String text) throws JSONException {
+              return new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text", text)));
+            }
+
+            static synchronized String ask(String key, String text) {
+              try {
+                history.put(part(text).put("role", "user"));
+                JSONObject body = new JSONObject().put("contents", history).put("systemInstruction",
+                    part("Sen neşeli, arkadaş canlısı bir anime maskotusun. Türkçe ve kısa cevap ver. Romantik rol yapma."));
+                HttpURLConnection c = (HttpURLConnection) new URL(
+                    "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent").openConnection();
+                c.setRequestMethod("POST");
+                c.setRequestProperty("x-goog-api-key", key);
+                c.setRequestProperty("Content-Type", "application/json");
+                c.setConnectTimeout(15000); c.setReadTimeout(30000);
+                c.setDoOutput(true);
+                try (OutputStream o = c.getOutputStream()) { o.write(body.toString().getBytes("UTF-8")); }
+                if (c.getResponseCode() != 200) {
+                  history.remove(history.length() - 1);
+                  return "Bağlanamadım (hata " + c.getResponseCode() + ")";
+                }
+                String json = new Scanner(c.getInputStream(), "UTF-8").useDelimiter("\\A").next();
+                String r = new JSONObject(json).getJSONArray("candidates").getJSONObject(0)
+                    .getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text").trim();
+                history.put(part(r).put("role", "model"));
+                return r;
+              } catch (Exception e) {
+                if (history.length() > 0) history.remove(history.length() - 1);
+                return "Bir sorun oldu, internetini kontrol et.";
+              }
+            }
+          }
+          EOF
+          cat > app/src/main/java/com/maskot/NotifyService.java <<'EOF'
+          package com.maskot;
+          import android.app.Notification;
+          import android.content.pm.PackageManager;
+          import android.service.notification.*;
+
+          public class NotifyService extends NotificationListenerService {
+            public void onNotificationPosted(StatusBarNotification n) {
+              if (MascotService.me == null || n.isOngoing() || n.getPackageName().equals(getPackageName())
+                  || (n.getNotification().flags & Notification.FLAG_GROUP_SUMMARY) != 0) return;
+              PackageManager pm = getPackageManager();
+              try {
+                CharSequence app = pm.getApplicationLabel(pm.getApplicationInfo(n.getPackageName(), 0));
+                MascotService.me.speak("Bildirim: " + app);
+              } catch (PackageManager.NameNotFoundException e) {
+                MascotService.me.speak("Bildirim geldi!");
+              }
+            }
+          }
+          EOF
+          cat > app/src/main/java/com/maskot/KeyboardService.java <<'EOF'
+          package com.maskot;
+          import android.accessibilityservice.AccessibilityService;
+          import android.content.Intent;
+          import android.content.pm.ResolveInfo;
+          import android.graphics.Rect;
+          import android.os.*;
+          import android.util.DisplayMetrics;
+          import android.view.accessibility.*;
+          import java.util.*;
+
+          public class KeyboardService extends AccessibilityService {
+            final Handler handler = new Handler(Looper.getMainLooper());
+            String launcher = "";
+            final Runnable scan = this::scanHome;
+
+            protected void onServiceConnected() {
+              ResolveInfo r = getPackageManager().resolveActivity(
+                  new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0);
+              if (r != null) launcher = r.activityInfo.packageName;
+            }
+
+            public void onAccessibilityEvent(AccessibilityEvent e) {
+              MascotService m = MascotService.me;
+              if (m == null) return;
+              boolean open = false;
+              for (AccessibilityWindowInfo w : getWindows())
+                if (w.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD) open = true;
+              m.keyboard(open);
+              AccessibilityNodeInfo root = getRootInActiveWindow();
+              if (root == null || root.getPackageName() == null) return;
+              boolean home = root.getPackageName().toString().equals(launcher);
+              m.setHome(home);
+              if (!home) return;
+              if (e.getEventType() == AccessibilityEvent.TYPE_VIEW_SCROLLED) m.hop();
+              handler.removeCallbacks(scan);
+              handler.postDelayed(scan, 500);
+            }
+
+            void scanHome() {
+              AccessibilityNodeInfo root = getRootInActiveWindow();
+              if (MascotService.me == null || root == null || root.getPackageName() == null
+                  || !root.getPackageName().toString().equals(launcher)) return;
+              DisplayMetrics d = getResources().getDisplayMetrics();
+              List<int[]> spots = new ArrayList<>(), lines = new ArrayList<>();
+              Rect dock = new Rect();
+              walk(root, d, spots, lines, dock);
+              // dock: alttaki simgelerin hemen üstündeki çizgi
+              if (dock.width() > d.widthPixels / 2)
+                lines.add(new int[] {dock.top - d.widthPixels / 25, dock.left, dock.right});
+              MascotService.me.spots = spots;
+              MascotService.me.lines = lines;
+            }
+
+            void walk(AccessibilityNodeInfo n, DisplayMetrics d, List<int[]> spots, List<int[]> lines, Rect dock) {
+              if (n == null || !n.isVisibleToUser()) return;
+              Rect r = new Rect();
+              n.getBoundsInScreen(r);
+              if ((n.isClickable() || n.isLongClickable()) && r.width() > d.widthPixels / 12
+                  && r.height() < d.heightPixels / 4 && r.left >= 0 && r.right <= d.widthPixels) {
+                spots.add(new int[] {r.centerX(), r.top});
+                if (r.width() > d.widthPixels / 3) lines.add(new int[] {r.top, r.left, r.right});
+                if (r.top > d.heightPixels * 8 / 10) dock.union(r);
+                return;
+              }
+              for (int i = 0; i < n.getChildCount(); i++) walk(n.getChild(i), d, spots, lines, dock);
+            }
+
+            public void onInterrupt() {}
+          }
+          EOF
+          cat > app/src/main/res/xml/keyboard.xml <<'EOF'
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowsChanged|typeWindowStateChanged|typeWindowContentChanged|typeViewScrolled"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:accessibilityFlags="flagRetrieveInteractiveWindows"
+              android:canRetrieveWindowContent="true"/>
+          EOF
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: maskot-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
